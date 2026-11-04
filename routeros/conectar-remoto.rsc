@@ -69,7 +69,12 @@
   /user set [find name=$apiUser] group="monitor-ro" password=$apiPass
 }
 /user set [find name=$apiUser] address=($srvIp . "/32")
-/ip service set api disabled=no port=$apiPort address=($srvIp . "/32")
+# API: se SUMA la IP del servidor a las direcciones que ya había (Wisphub, otros sistemas). Si estaba abierto a todos, se deja igual.
+:local cur [/ip service get api address]
+:if (([:len $cur] > 0) && ([:len [:find $cur ($srvIp . "/32")]] = 0)) do={
+  :set cur ($cur, ($srvIp . "/32"))
+}
+/ip service set api disabled=no port=$apiPort address=$cur
 
 # 4) Log de PPPoE hacia el servidor (por el túnel)
 :if ($syslogPort > 0) do={

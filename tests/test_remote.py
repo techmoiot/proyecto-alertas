@@ -147,6 +147,8 @@ def test_script_has_every_value_and_balanced_braces(mgr, db):
     assert text.index("/interface wireguard add") < text.index("/ip service set api")    # primero el túnel
     # el puerto local no se fija en 13231 (puede estar usado por otro WireGuard del router) y la interfaz se habilita
     assert ":local lp 13242" in body                                  # 13240 + último octeto (10.77.0.2)
+    assert "/ip service set api disabled=no port=$apiPort address=$cur" in body   # suma, no pisa las IP existentes
+    assert 'address=($srvIp . "/32")' not in body.split("/ip service")[1] if "/ip service" in body else True
     assert "listen-port=13231" not in body and "listen-port=$lp" in body
     assert "/interface wireguard enable [find name=$wg]" in body
 
