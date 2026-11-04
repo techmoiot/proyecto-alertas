@@ -246,6 +246,7 @@ class WGManager:
             "__SRV_IP__": self.server_ip, "__MY_PRIV__": peer["private_key"],
             "__MY_ADDR__": f"{peer['ip']}/{mask}", "__API_USER__": router["username"],
             "__API_PASS__": router["password"], "__API_PORT__": str(router["port"]),
+            "__LOCAL_PORT__": str(13240 + int(str(peer["ip"]).rsplit(".", 1)[-1])),
             "__SYSLOG_PORT__": str(syslog_port), "__NAME__": re.sub(r"[^A-Za-z0-9 ._-]", "_", router["name"]),
         }
         for k, v in values.items():

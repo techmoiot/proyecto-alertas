@@ -29,8 +29,9 @@
 :local wg "magi-wg"
 
 # 1) Túnel WireGuard hacia el servidor
-# Puerto local libre: si el router ya tiene otros WireGuard, no se puede repetir el 13231.
-:local lp 13240
+# Puerto local propio de este router (13240 + último octeto del túnel): varios routers detrás de la misma IP pública
+# no pueden repetir puerto de origen o el NAT los pisa. Si ya está usado en el router, se sube hasta uno libre.
+:local lp __LOCAL_PORT__
 :while ([:len [/interface wireguard find where listen-port=$lp name!=$wg]] > 0) do={ :set lp ($lp + 1) }
 :if ([:len [/interface wireguard find name=$wg]] = 0) do={
   /interface wireguard add name=$wg private-key=$myPriv listen-port=$lp comment="MAGI"
