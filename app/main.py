@@ -28,6 +28,7 @@ from .config import Config, load
 from .db import DB, DEFAULT_SETTINGS
 from .demo import DemoClient, apply_demo
 from .engine import Engine
+from .gateway import GatewayError, GatewayManager
 from .notify import Notifier
 from .poller import Poller, RouterClient
 from .pppoe import PPPoEMonitor, explain_reason
@@ -137,6 +138,14 @@ class RemoteRouterIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
 
 
+class GatewayLinkIn(BaseModel):
+    gateway_id: int
+    name: str = Field(min_length=1, max_length=60)
+    target_host: str = Field(max_length=64)
+    target_port: int = Field(8728, ge=1, le=65535)
+    via_ip: str = Field(max_length=64)
+
+
 class EndpointIn(BaseModel):
     endpoint: str = Field(max_length=253)
 
@@ -197,6 +206,7 @@ def create_app(
     if client_factory is None:
         client_factory = DemoClient if cfg.demo else RouterClient
     usage = UsageMonitor(db)
+    gateways = GatewayManager(db)
     poller = Poller(db, engine, client_factory, pppoe, topology, remote, backup, usage)
     if cfg.demo:
         apply_demo(db)
@@ -224,6 +234,7 @@ def create_app(
     app.state.remote = remote
     app.state.backup = backup
     app.state.usage = usage
+    app.state.gateways = gateways
     app.state.restart = lambda: os.kill(os.getpid(), signal.SIGTERM)   # systemd lo vuelve a levantar
     app.state.cfg, app.state.notifier = cfg, notifier
 
@@ -411,6 +422,10 @@ def create_app(
     @app.get("/network.js", dependencies=[Depends(viewer)], include_in_schema=False)
     def network_js():
         return _page("network.js", "application/javascript")
+
+    @app.get("/gateway.js", dependencies=[Depends(viewer)], include_in_schema=False)
+    def gateway_js():
+        return _page("gateway.js", "application/javascript")
 
     @app.get("/remote.js", dependencies=[Depends(viewer)], include_in_schema=False)
     def remote_js():
@@ -611,6 +626,7 @@ def create_app(
         for table in ("iface_config", "samples", "baselines"):
             db.execute(f"DELETE FROM {table} WHERE router_id=?", (rid,))
         usage.forget_router(rid)
+        gateways.forget_router(rid)
         if start_poller:
             poller.sync()  # detiene el hilo del router
         remote.remove_peer(rid)     # si era un router remoto, libera su túnel
@@ -986,6 +1002,68 @@ def create_app(
             .replace("__SYSLOG_PORT__", str(cfg.syslog_port))
         )
         return PlainTextResponse(text)
+
+    # -------------------------------- conexión directa por LAN + redirección (router de acceso)
+
+    @app.get("/api/gateways", dependencies=[Depends(admin)])
+    def gateways_overview():
+        return gateways.overview()
+
+    @app.post("/api/gateways/links", dependencies=[Depends(admin)])
+    def gateways_add(body: GatewayLinkIn):
+        try:
+            res = gateways.add_link(body.gateway_id, body.name, body.target_host, body.target_port, body.via_ip,
+                                    secrets.token_urlsafe(18))
+        except GatewayError as exc:
+            raise HTTPException(400, str(exc)) from None
+        log.info("Router detrás de un router de acceso: %s (puerto %s)", body.name, res["alias_port"])
+        return res
+
+    @app.delete("/api/gateways/links/{lid}", dependencies=[Depends(admin)])
+    def gateways_remove(lid: int):
+        rid = gateways.remove_link(lid)
+        if rid is None:
+            raise HTTPException(404, "Vínculo no encontrado")
+        if db.one("SELECT id FROM routers WHERE id=?", (rid,)):
+            router_delete(rid)
+        return {"ok": True}
+
+    @app.get("/api/gateways/{gid}/script", dependencies=[Depends(admin)])
+    def gateways_script(gid: int, magi_ip: str):
+        try:
+            return PlainTextResponse(gateways.gateway_script(gid, magi_ip))
+        except GatewayError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.get("/api/gateways/links/{lid}/script", dependencies=[Depends(admin)])
+    def gateways_link_script(lid: int):
+        try:
+            return PlainTextResponse(gateways.downstream_script(lid))
+        except GatewayError as exc:
+            raise HTTPException(404, str(exc)) from None
+
+    @app.post("/api/gateways/links/{lid}/test", dependencies=[Depends(admin)])
+    def gateways_test(lid: int):
+        """Prueba la conexión por el router de acceso; si responde, el router de abajo se activa."""
+        link = gateways.link(lid)
+        router = db.one("SELECT * FROM routers WHERE id=?", (link["router_id"],)) if link else None
+        if not router:
+            raise HTTPException(404, "Vínculo no encontrado")
+        client = client_factory(dict(router))
+        try:
+            client.connect()
+            rows = client.fetch_interfaces()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"No respondió ({type(exc).__name__}: {exc}). Revisá que los dos scripts estén pegados "
+                                     f"y que MAGI llegue a {router['host']}:{router['port']}.") from None
+        finally:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+        db.execute("UPDATE routers SET enabled=1, updated_at=? WHERE id=?", (time.time(), router["id"]))
+        _sync()
+        return {"ok": True, "interfaces": len(rows)}
 
     # ------------------------------------------------- routers remotos (WireGuard)
 

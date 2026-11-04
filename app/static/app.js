@@ -744,6 +744,9 @@ async function renderConfig() {
 
       <div class="card"><h2>Respaldos</h2><div id="backupsBox"><p class="muted">Cargando…</p></div></div>
 
+      <div class="card"><h2>Router de acceso y redirección (misma red)</h2>
+        <div id="gatewayBox"><p class="muted">Cargando…</p></div></div>
+
       <div class="card"><h2>Router REMOTO (por Internet)</h2>
         <div id="remoteBox"><p class="muted">Cargando…</p></div></div>
 
@@ -792,6 +795,7 @@ async function renderConfig() {
 
     if (typeof renderUsers === "function") renderUsers();
     if (typeof renderBackups === "function") renderBackups();
+    if (typeof renderGateway === "function") renderGateway();
     if (typeof renderRemote === "function") renderRemote();
     if (typeof renderOltConfig === "function") renderOltConfig();
     if (cfgRouter != null) renderIfaces();

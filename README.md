@@ -195,6 +195,15 @@ MKMON_TELEGRAM_CHAT=-1001234567890
 
 Después `sudo systemctl restart mk-monitor`. Avisa cuando salta y cuando se resuelve cada alerta.
 
+## Router de acceso y redirección (misma red)
+
+En Configuración → «Router de acceso y redirección»: para cuando MAGI llega directo (por LAN) a un MikroTik y, a través
+de él, a otros routers que no ve. El router de acceso reenvía un puerto propio (18728, 18729…) hacia el API de cada
+router de abajo (dst-nat + src-nat) y MAGI los carga con la IP del router de acceso y ese puerto. Se generan dos scripts:
+uno para el router de acceso y otro por cada router de abajo (usuario `mkmonitor` de solo lectura limitado a la IP del
+acceso). Los routers de abajo quedan pausados hasta pulsar «Probar y activar». No llega el log PPPoE (syslog) ni el
+respaldo de configuración por SSH de los routers de abajo.
+
 ## Consumo por cliente
 
 La pestaña **Consumo** muestra cuánto bajó y subió cada cliente PPPoE, ordenado de mayor a menor, y marca el
