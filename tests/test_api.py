@@ -614,3 +614,46 @@ def test_delete_alerts_one_by_scope_and_requires_admin(client, app):
     with TestClient(app) as anon:
         assert anon.delete("/api/alerts?scope=all").status_code == 401
         assert anon.delete("/api/alerts/1").status_code == 401
+
+
+def test_telegram_config_api(client, app, monkeypatch):
+    from app.notify import Notifier
+    tok = "123456789:AAAbbbCCCdddEEEfffGGGhhhIII_jjj"
+    sent = []
+    monkeypatch.setattr(Notifier, "_post", staticmethod(lambda text, token, chat: sent.append(chat)))
+    assert client.get("/api/notify").json()["active"] is False
+    r = client.put("/api/notify", json={"token": tok, "chat": "-1001234567890", "kinds": ["pppoe_mass"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["active"] and body["kinds"] == ["pppoe_mass"]
+    assert tok not in r.text and tok not in client.get("/api/notify").text      # el token nunca vuelve al navegador
+    assert client.get("/api/state").json()["info"]["telegram"] is True
+    assert client.post("/api/notify/test").status_code == 200 and sent == ["-1001234567890"]
+    assert client.put("/api/notify", json={"token": "malo"}).status_code == 400
+    assert client.put("/api/notify", json={"kinds": ["inventado"]}).status_code == 400
+    assert client.get("/telegram.js").status_code == 200
+
+
+def test_telegram_requires_admin(app):
+    anon = TestClient(app)
+    assert anon.get("/api/notify").status_code == 401
+    assert anon.put("/api/notify", json={"on": False}).status_code == 401
+    assert anon.post("/api/notify/test").status_code == 401
+
+
+def test_engine_alerts_follow_telegram_filter(app, monkeypatch):
+    from app.notify import Notifier
+    tok = "123456789:AAAbbbCCCdddEEEfffGGGhhhIII_jjj"
+    sent = []
+    monkeypatch.setattr(Notifier, "_post", staticmethod(lambda text, token, chat: sent.append(text)))
+    nt = app.state.notifier
+    nt.save(token=tok, chat="-100123", kinds=["pppoe_mass"], resolved=False)
+    eng = app.state.engine
+    r = {"id": 1, "name": "Core"}
+    eng.fire_alert(r, "", "router_down", "critical", "router caído")      # tipo desactivado: no se avisa
+    eng.fire_alert(r, "", "pppoe_mass", "critical", "Caída masiva de PPPoE")
+    eng.clear_alert(1, "", "pppoe_mass")                                   # «resuelto» desactivado
+    time.sleep(0.4)
+    assert len(sent) == 1 and "Caída masiva" in sent[0]
+    # la alerta igual queda registrada en el panel
+    assert app.state.engine.db.one("SELECT id FROM alerts WHERE kind='router_down'")

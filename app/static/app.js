@@ -744,9 +744,6 @@ async function renderConfig() {
 
       <div class="card"><h2>Respaldos</h2><div id="backupsBox"><p class="muted">Cargando…</p></div></div>
 
-      <div class="card"><h2>Router de acceso y redirección (misma red)</h2>
-        <div id="gatewayBox"><p class="muted">Cargando…</p></div></div>
-
       <div class="card"><h2>Router REMOTO (por Internet)</h2>
         <div id="remoteBox"><p class="muted">Cargando…</p></div></div>
 
@@ -787,15 +784,16 @@ async function renderConfig() {
           .join("")}</select></label></div>
         <div id="ifaceBox"><p class="muted">Cargando…</p></div></div>
 
-      <div class="card"><h2>Notificaciones</h2>
-        <p>Telegram: <b>${S && S.info.telegram ? "configurado" : "sin configurar"}</b>.
-        Se activa con <code>MKMON_TELEGRAM_TOKEN</code> y <code>MKMON_TELEGRAM_CHAT</code> en <code>/etc/mk-monitor/mk-monitor.env</code>.</p>
+      <div class="card"><h2>Notificaciones por Telegram</h2>
+        <div id="telegramBox"><p class="muted">Cargando…</p></div></div>
+
+      <div class="card"><h2>Log de PPPoE</h2>
         <p>Log de PPPoE (syslog UDP): <b>${S && S.info.syslog_listening ? "escuchando en el puerto " + S.info.syslog_port : "apagado"}</b>.
         Se cambia con <code>MKMON_SYSLOG_PORT</code> (0 = apagado).</p></div>`;
 
     if (typeof renderUsers === "function") renderUsers();
     if (typeof renderBackups === "function") renderBackups();
-    if (typeof renderGateway === "function") renderGateway();
+    if (typeof renderTelegram === "function") renderTelegram();
     if (typeof renderRemote === "function") renderRemote();
     if (typeof renderOltConfig === "function") renderOltConfig();
     if (cfgRouter != null) renderIfaces();

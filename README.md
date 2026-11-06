@@ -184,25 +184,23 @@ pida contraseña, poné `MKMON_PUBLIC_VIEW=1` en `/etc/mk-monitor/mk-monitor.env
 cualquiera en la red podrá **ver**, pero reconocer alertas y configurar sigue
 pidiendo usuario y contraseña.
 
-## Telegram (opcional)
+## Telegram
 
-Creá un bot con @BotFather y agregá a `/etc/mk-monitor/mk-monitor.env`:
+Configuración → **Notificaciones por Telegram**. Se llena todo desde la web, sin tocar archivos ni reiniciar:
 
-```
-MKMON_TELEGRAM_TOKEN=123456:ABC...
-MKMON_TELEGRAM_CHAT=-1001234567890
-```
+1. En Telegram, con **@BotFather**: `/newbot` y copiá el token.
+2. Escribile algo a tu bot (o agregalo a tu grupo o canal como administrador).
+3. El **chat** es el número del chat (en grupos empieza con `-100…`; se ve en
+   `https://api.telegram.org/bot<TOKEN>/getUpdates`) o `@micanal`.
+4. Pulsá **Enviar mensaje de prueba**: si falla, la pantalla dice el motivo que devuelve Telegram.
 
-Después `sudo systemctl restart mk-monitor`. Avisa cuando salta y cuando se resuelve cada alerta.
+Se elige qué se avisa: router sin respuesta, **caída masiva de PPPoE**, sector/PON caído, enlace caído, tope de
+tráfico superado, tráfico anormal y, aparte, cada cliente PPPoE suelto (apagado de fábrica: con muchos clientes un
+corte genera cientos de mensajes, y la caída masiva ya avisa de los cortes grandes). También se elige si se avisa
+cuando se resuelve. Lo que se desactive igual aparece en el panel de alertas; solo deja de ir a Telegram.
 
-## Router de acceso y redirección (misma red)
-
-En Configuración → «Router de acceso y redirección»: para cuando MAGI llega directo (por LAN) a un MikroTik y, a través
-de él, a otros routers que no ve. El router de acceso reenvía un puerto propio (18728, 18729…) hacia el API de cada
-router de abajo (dst-nat + src-nat) y MAGI los carga con la IP del router de acceso y ese puerto. Se generan dos scripts:
-uno para el router de acceso y otro por cada router de abajo (usuario `mkmonitor` de solo lectura limitado a la IP del
-acceso). Los routers de abajo quedan pausados hasta pulsar «Probar y activar». No llega el log PPPoE (syslog) ni el
-respaldo de configuración por SSH de los routers de abajo.
+El token queda guardado en la base de MAGI (va en los respaldos; no se muestra de nuevo en pantalla). Las variables
+`MKMON_TELEGRAM_TOKEN` y `MKMON_TELEGRAM_CHAT` siguen sirviendo como valor inicial; lo guardado en la web manda.
 
 ## Consumo por cliente
 

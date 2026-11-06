@@ -229,3 +229,8 @@ tr.bad { background: rgba(240, 68, 58, .08); }
 .dcol i { display: block; width: 100%; background: var(--rx); min-height: 1px; }
 .dcol i.bad { background: var(--crit); }
 .dbar small { color: var(--muted); font-size: .7rem; }
+
+/* Telegram: lista de tipos de alerta */
+.checks { display: grid; gap: .45rem; margin-top: .4rem; }
+.check { display: flex; align-items: baseline; gap: .5rem; cursor: pointer; }
+.check input { width: auto; flex: none; }

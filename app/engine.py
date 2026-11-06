@@ -132,9 +132,9 @@ class Engine:
                 "router": row["router"] or ("OLT" if row["router_id"] == 0 else f"#{row['router_id']}"),
             }
 
-    def _notify(self, text: str) -> None:
+    def _notify(self, text: str, kind: str | None = None, resolved: bool = False) -> None:
         if self.notifier is not None:
-            self.notifier.send(text)
+            self.notifier.send(text, kind, resolved)
 
     def _fire(
         self,
@@ -156,7 +156,7 @@ class Engine:
         )
         self.active[key] = {"id": cur.lastrowid, "message": message, "router": router["name"]}
         icon = "🔴" if severity == "critical" else "🟠"
-        self._notify(f"{icon} [{router['name']}] {message}")
+        self._notify(f"{icon} [{router['name']}] {message}", kind)
 
     def _clear(self, rid: int, iface: str, kind: str, now: float, quiet: bool = False) -> None:
         info = self.active.pop((rid, iface, kind), None)
@@ -167,7 +167,7 @@ class Engine:
             (now, info["id"]),
         )
         if not quiet:
-            self._notify(f"✅ [{info['router']}] Resuelto: {info['message']}")
+            self._notify(f"✅ [{info['router']}] Resuelto: {info['message']}", kind, resolved=True)
 
     # API pública para otros monitores (PPPoE) que comparten la tabla de alertas.
 
