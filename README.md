@@ -126,6 +126,14 @@ Eso es lo que **decide** si un cliente está caído; el log del MikroTik solo ag
   que se va actualizando («quedan N sin volver») y no se crean alertas individuales.
 - **Vencimiento (24 h):** los clientes que no vuelven (bajas, cortes) dejan de alertar
   pasado ese tiempo, pero siguen listados en la pestaña **PPPoE**.
+- **Bajas (desinstalaciones):** si el secret del cliente ya no existe en `/ppp/secret`, MAGI entiende que fue
+  desinstalado: no alerta, no cuenta para la caída masiva y lo olvida (si ya tenía alerta, la cierra sin aviso).
+  Solo lo hace si se cumplen todas estas validaciones, y si alguna falla el cliente se trata como una caída normal:
+  la lectura de `/ppp/secret` salió bien, no está vacía y es reciente (menos de 5 min); no se desplomó de golpe
+  (si desaparece más del 30 % de los secrets de una lectura a otra, se desconfía); al menos la mitad de los
+  conectados están en esa lista (si no, el router usa RADIUS y «no estar en /ppp/secret» no significa nada);
+  y falta en **dos lecturas seguidas** (cada ~60 s), para no confundir una edición o renombrado con una baja.
+  Mientras llega la confirmación la alerta se retiene en vez de saltar.
 - Al reconectarse, la alerta se resuelve sola y sin mensaje de Telegram.
 - La pestaña **PPPoE** muestra clientes en línea por router, los caídos ahora con su
   motivo, un buscador (usuario / IP / MAC) y las últimas desconexiones.

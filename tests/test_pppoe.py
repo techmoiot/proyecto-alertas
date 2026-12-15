@@ -458,3 +458,122 @@ def test_receiver_handler_errors_do_not_kill_it():
     rx.handle("1.1.1.1", "algo")
     rx.handle("1.1.1.1", "otra")
     assert rx.received == 2 and rx.parsed == 0
+
+
+# --------------------------------------------------------------- bajas (secret borrado = desinstalado)
+
+
+def secrets(mon, router, names, t):
+    mon.process_secrets(router, [{"name": n} for n in names], now=T0 + t)
+
+
+ALL = [f"c{i}" for i in range(10)]
+REST = [n for n in ALL if n != "c3"]
+
+
+def test_client_whose_secret_was_deleted_is_ignored(mon, router, db, notifier):
+    poll(mon, router, ALL, 0)
+    secrets(mon, router, ALL, 1)
+    poll(mon, router, REST, 15)                            # se desinstala c3: sin secret y desconectado
+    secrets(mon, router, REST, 16)
+    poll(mon, router, REST, 75)                            # pasó la gracia, pero falta en la lectura: se espera
+    assert kinds(db) == []
+    secrets(mon, router, REST, 76)                         # segunda lectura sin el secret: confirmado
+    poll(mon, router, REST, 90)
+    poll(mon, router, REST, 400)
+    assert kinds(db) == []
+    assert not any("c3" in m for m in notifier.messages)
+    assert "c3" not in mon.sessions[router["id"]]
+    assert db.one("SELECT 1 FROM pppoe_sessions WHERE name='c3'") is None
+    assert mon.summary()[router["id"]]["removed"] == 1
+
+
+def test_secret_deleted_before_it_drops_is_also_ignored(mon, router, db):
+    poll(mon, router, ALL, 0)
+    secrets(mon, router, ALL, 1)
+    secrets(mon, router, REST, 30)                         # el secret desaparece con el cliente aún conectado
+    secrets(mon, router, REST, 90)
+    poll(mon, router, REST, 100)                           # ahora se desconecta
+    poll(mon, router, REST, 300)
+    assert kinds(db) == []
+
+
+def test_single_reading_without_the_secret_only_delays_the_alert(mon, router, db):
+    poll(mon, router, ALL, 0)
+    secrets(mon, router, ALL, 1)
+    poll(mon, router, REST, 15)
+    secrets(mon, router, REST, 16)
+    poll(mon, router, REST, 90)
+    assert kinds(db) == []                                 # en espera
+    secrets(mon, router, ALL, 100)                         # el secret estaba (era una edición): vuelve a ser caída normal
+    poll(mon, router, REST, 110)
+    assert kinds(db) == ["pppoe_down"]
+    assert "c3" in mon.sessions[router["id"]]
+
+
+def test_client_with_secret_still_alerts_normally(mon, router, db):
+    poll(mon, router, ALL, 0)
+    secrets(mon, router, ALL, 1)
+    poll(mon, router, REST, 15)
+    secrets(mon, router, ALL, 16)
+    secrets(mon, router, ALL, 76)
+    poll(mon, router, REST, 90)
+    assert kinds(db) == ["pppoe_down"]
+
+
+def test_existing_alert_is_cleared_quietly_when_secret_disappears(mon, router, db, notifier):
+    poll(mon, router, ALL, 0)
+    poll(mon, router, REST, 15)
+    poll(mon, router, REST, 90)                            # sin lectura de secrets: alerta normal
+    assert kinds(db) == ["pppoe_down"]
+    n_msgs = len(notifier.messages)
+    secrets(mon, router, REST, 100)
+    secrets(mon, router, REST, 160)
+    assert kinds(db) == []
+    assert len(notifier.messages) == n_msgs                # se cierra sin aviso de «resuelto»
+
+
+def test_radius_router_is_never_treated_as_removed(mon, router, db):
+    """Si los conectados casi no están en /ppp/secret, el router autentica por RADIUS: no se ignora nada."""
+    poll(mon, router, ALL, 0)
+    for t in (1, 61, 121):
+        secrets(mon, router, ["otro1", "otro2"], t)
+    poll(mon, router, REST, 130)
+    poll(mon, router, REST, 300)
+    assert kinds(db) == ["pppoe_down"]
+    assert mon.summary()[router["id"]].get("removed", 0) == 0
+
+
+def test_empty_or_failed_secret_read_never_removes_anyone(mon, router, db):
+    poll(mon, router, ALL, 0)
+    secrets(mon, router, ALL, 1)
+    poll(mon, router, REST, 15)
+    for t in (61, 121):
+        secrets(mon, router, [], t)                        # lectura vacía
+    mon.process_secrets_error(router, "timeout")
+    poll(mon, router, REST, 300)
+    assert kinds(db) == ["pppoe_down"]
+
+
+def test_sudden_collapse_of_the_secret_list_is_distrusted(mon, router, db):
+    many = [f"u{i}" for i in range(40)]
+    poll(mon, router, many, 0)
+    secrets(mon, router, many, 1)
+    poll(mon, router, many[:20], 15)                       # 20 clientes se caen
+    secrets(mon, router, many[:20], 16)                    # y la lista pasa de 40 a 20 (-50 %): sospechoso
+    secrets(mon, router, many[:20], 76)
+    poll(mon, router, many[:20], 300)
+    assert mon.summary()[router["id"]].get("removed", 0) == 0
+    assert "pppoe_mass" in kinds(db) or "pppoe_down" in kinds(db)    # se trata como caída real
+
+
+def test_removed_clients_do_not_trigger_a_mass_outage(mon, router, db):
+    many = [f"u{i}" for i in range(40)]
+    poll(mon, router, many, 0)
+    secrets(mon, router, many, 1)
+    keep = many[10:]
+    secrets(mon, router, keep, 20)                         # 10 bajas (-25 %: dentro de lo creíble)
+    secrets(mon, router, keep, 80)
+    poll(mon, router, keep, 90)                            # se desconectan a la vez
+    assert kinds(db) == []                                 # ni caída masiva ni individuales
+    assert mon.summary()[router["id"]]["removed"] == 10

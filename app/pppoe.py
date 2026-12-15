@@ -10,10 +10,12 @@ Para no inundar de alertas:
     (reconectarse es normal en PPPoE);
   * caída masiva: si muchos clientes se caen a la vez (un uplink, un reinicio) se
     abre UNA alerta crítica y las alertas individuales de ese evento se suprimen;
-  * expiración: una alerta de cliente caído se da por vencida pasadas N horas
-    (los clientes dados de baja no quedan alertando para siempre).
+  * expiración: una alerta de cliente caído se da por vencida pasadas N horas;
+  * bajas: si el secret del cliente ya no existe en /ppp/secret, el cliente fue desinstalado:
+    no se alerta y se olvida (con validaciones: ver `process_secrets`).
 """
 
+import logging
 import re
 import threading
 import time
@@ -22,9 +24,14 @@ from dataclasses import dataclass
 
 from .syslog import parse_line
 
+log = logging.getLogger("mkmonitor.pppoe")
+
 ALERT_NONE, ALERT_FIRED, ALERT_SUPPRESSED, ALERT_EXPIRED = 0, 1, 2, 3
 
 REASON_MAX_AGE_S = 300
+SECRETS_FRESH_S = 300               # la lista de /ppp/secret solo vale para ignorar bajas si es así de reciente
+REMOVED_CONFIRMATIONS = 2           # lecturas seguidas sin el secret antes de darlo por dado de baja
+RADIUS_COVERAGE = 0.5               # si menos de esto de los conectados está en /ppp/secret, el router usa RADIUS
 CHECKPOINT_EVERY_S = 300
 FORGET_DOWN_AFTER_S = 60 * 86400
 EVENTS_KEEP_DAYS = 35               # historial de desconexiones (para «caídas repetidas»)
@@ -84,7 +91,9 @@ class PPPoEMonitor:
         self.sessions: dict[int, dict[str, Session]] = {}
         self.stats: dict[int, dict] = {}
         self.reasons: dict[int, dict[str, tuple[float, str]]] = {}
-        self.secrets: dict[int, dict] = {}        # rid -> {"ts", "rows": {nombre: fila}, "error"}
+        self.secrets: dict[int, dict] = {}        # rid -> {"ts", "rows": {nombre: fila}, "error", "trusted"}
+        self._absent: dict[int, dict[str, int]] = {}   # rid -> {cliente: lecturas seguidas sin su secret}
+        self.removed: dict[int, int] = {}         # rid -> clientes dados de baja que se ignoraron
         self.recent_down: dict[int, deque] = {}
         self.mass: dict[int, dict] = {}
         self._last_checkpoint: dict[int, float] = {}
@@ -161,9 +170,19 @@ class PPPoEMonitor:
                     dirty[name] = se
                     events.append((rid, se.since, name, "disconnect", se.reason))
 
+            # Un cliente cuyo secret ya no existe fue desinstalado: no es una caída (ni cuenta para la masiva).
+            gone = {d.name for d in downs if self._removed(rid, d.name, now)}
+            if gone:
+                downs = [d for d in downs if d.name not in gone]
+                events[:] = [e for e in events if not (e[3] == "disconnect" and e[2] in gone)]
+                for name in gone:
+                    self._drop(rid, name, now)
+                    dirty.pop(name, None)
+
             self._detect_mass(router, sess, downs, s, now, dirty)
             counts = self._tick(router, sess, s, now, dirty)
-            self.stats[rid] = {**counts, "mass": rid in self.mass, "last_poll": now, "error": None}
+            self.stats[rid] = {**counts, "mass": rid in self.mass, "last_poll": now, "error": None,
+                               "removed": self.removed.get(rid, 0)}
 
             if dirty:
                 self._persist(rid, list(dirty.values()))
@@ -234,6 +253,8 @@ class PPPoEMonitor:
             if se.alerted == ALERT_SUPPRESSED:
                 suppressed += 1
             elif se.alerted == ALERT_NONE and now - se.since >= grace:
+                if self._maybe_removed(rid, se.name, now):
+                    continue                        # sin secret en la última lectura: se espera la confirmación
                 se.alerted = ALERT_FIRED
                 dirty[se.name] = se
                 self.engine.fire_alert(router, se.name, "pppoe_down", "warning",
@@ -271,15 +292,73 @@ class PPPoEMonitor:
     # ------------------------------------------------- usuarios registrados (secrets)
 
     def process_secrets(self, router: dict, rows: list[dict], now: float | None = None) -> None:
+        """Guarda la lista de secrets y detecta los clientes dados de baja (secret borrado).
+
+        Un cliente sin secret solo se da por desinstalado si TODAS estas validaciones se cumplen:
+          * la lectura vino bien y no está vacía;
+          * no se desplomó de golpe (si de una lectura a otra desaparece más del 30 % de los
+            secrets, se desconfía: puede ser un fallo de lectura, no 200 bajas);
+          * el router guarda sus usuarios localmente: al menos la mitad de los conectados están en
+          la lista (si no, la autenticación es por RADIUS y «no estar en /ppp/secret» no significa nada);
+          * falta en dos lecturas seguidas (un secret recién renombrado o editado no cuenta).
+        """
         now = self.clock() if now is None else now
+        rid = router["id"]
         data = {str(r.get("name", "")): r for r in rows if r.get("name")}
         with self._lock:
-            self.secrets[router["id"]] = {"ts": now, "rows": data, "error": ""}
+            prev = self.secrets.get(rid)
+            prev_n = len(prev["rows"]) if prev else 0
+            sess = self.sessions.get(rid, {})
+            ups = [n for n, se in sess.items() if se.state == "up"]
+            covered = sum(1 for n in ups if n in data)
+            trusted = (bool(data)
+                       and not (prev_n >= 20 and len(data) < 0.7 * prev_n)
+                       and (len(ups) < 3 or covered >= RADIUS_COVERAGE * len(ups)))
+            self.secrets[rid] = {"ts": now, "rows": data, "error": "", "trusted": trusted}
+            if not trusted:
+                return
+            absent = self._absent.setdefault(rid, {})
+            for name in list(sess):
+                if name in data:
+                    absent.pop(name, None)
+                else:
+                    absent[name] = absent.get(name, 0) + 1
+            for name in [n for n in absent if n not in sess]:
+                del absent[name]
+            gone = [n for n, se in sess.items() if se.state == "down" and absent.get(n, 0) >= REMOVED_CONFIRMATIONS]
+            for name in gone:
+                self._drop(rid, name, now)
+            if gone:
+                log.info("PPPoE %s: %d cliente(s) dado(s) de baja (sin secret), se ignoran: %s",
+                         router["name"], len(gone), ", ".join(sorted(gone)[:10]))
+
+    def _removed(self, rid: int, name: str, now: float) -> bool:
+        """¿El secret de este cliente ya no existe (confirmado y con una lectura reciente)?"""
+        snap = self.secrets.get(rid)
+        if not snap or snap.get("error") or not snap.get("trusted") or now - snap["ts"] > SECRETS_FRESH_S:
+            return False
+        return self._absent.get(rid, {}).get(name, 0) >= REMOVED_CONFIRMATIONS
+
+    def _maybe_removed(self, rid: int, name: str, now: float) -> bool:
+        """Falta en la última lectura de /ppp/secret pero aún no está confirmado: no alertar todavía."""
+        snap = self.secrets.get(rid)
+        if not snap or snap.get("error") or not snap.get("trusted") or now - snap["ts"] > SECRETS_FRESH_S:
+            return False
+        return self._absent.get(rid, {}).get(name, 0) >= 1
+
+    def _drop(self, rid: int, name: str, now: float) -> None:
+        """Olvida a un cliente dado de baja: sin alerta, sin aviso, sin rastro de sesión caída."""
+        se = self.sessions.get(rid, {}).pop(name, None)
+        if se is not None and se.alerted == ALERT_FIRED:
+            self.engine.clear_alert(rid, name, "pppoe_down", now, quiet=True)
+        self.db.execute("DELETE FROM pppoe_sessions WHERE router_id=? AND name=?", (rid, name))
+        self._absent.get(rid, {}).pop(name, None)
+        self.removed[rid] = self.removed.get(rid, 0) + 1
 
     def process_secrets_error(self, router: dict, error) -> None:
         with self._lock:
             old = self.secrets.get(router["id"], {"ts": 0, "rows": {}})
-            self.secrets[router["id"]] = {**old, "error": f"No se pudo leer /ppp/secret: {error}"}
+            self.secrets[router["id"]] = {**old, "error": f"No se pudo leer /ppp/secret: {error}", "trusted": False}
 
     def _registered_rows(self, rid: int) -> list[dict]:
         """Usuarios registrados que NO tienen sesión activa ahora."""
@@ -409,7 +488,7 @@ class PPPoEMonitor:
             for table in ("pppoe_sessions", "pppoe_events"):
                 self.db.execute(f"DELETE FROM {table} WHERE router_id=?", (rid,))
             for store in (self.sessions, self.stats, self.reasons, self.recent_down,
-                          self.mass, self._last_checkpoint, self.secrets):
+                          self.mass, self._last_checkpoint, self.secrets, self._absent, self.removed):
                 store.pop(rid, None)
 
     def prune(self, now: float | None = None) -> None:
