@@ -577,3 +577,17 @@ def test_removed_clients_do_not_trigger_a_mass_outage(mon, router, db):
     poll(mon, router, keep, 90)                            # se desconectan a la vez
     assert kinds(db) == []                                 # ni caída masiva ni individuales
     assert mon.summary()[router["id"]]["removed"] == 10
+
+
+def test_forced_reading_counts_as_confirmation_but_keeps_the_other_checks(mon, router, db):
+    poll(mon, router, ALL, 0)
+    secrets(mon, router, ALL, 1)
+    poll(mon, router, REST, 15)
+    rep = mon.process_secrets(router, [{"name": n} for n in REST], now=T0 + 16, force=True)   # botón «Validar todo»
+    assert rep["trusted"] and rep["removed"] == ["c3"]
+    assert "c3" not in mon.sessions[router["id"]]
+    # con la lista vacía el botón tampoco ignora a nadie
+    poll(mon, router, REST[:-1], 30)
+    rep = mon.process_secrets(router, [], now=T0 + 31, force=True)
+    assert not rep["trusted"] and "vacía" in rep["reason"] and rep["removed"] == []
+    assert mon.sessions[router["id"]]["c9"].state == "down"

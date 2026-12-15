@@ -516,6 +516,7 @@ async function renderPppoe() {
     $("#pppoeScope").innerHTML = picked
       ? `<span class="chip warn">Mostrando solo <b>${esc(picked.name)}</b></span> <button class="ghost small" data-pprouter="">Ver todos los routers</button>`
       : sum.routers.length > 1 ? '<span class="muted">Tocá un router para ver solo sus conexiones.</span>' : "";
+    $("#pppoeValidate").hidden = !canWrite();
     $("#pppoeSyslog").innerHTML = syslogLine(sum.syslog);
     $("#pppoeDownCount").textContent = down.total ? `(${down.total})` : "";
     $("#pppoeDown").innerHTML = downTableHTML(down);
@@ -1014,6 +1015,38 @@ document.addEventListener("change", (ev) => {
   if (ev.target.id === "pppoeRouter") renderPppoe();
   if (ev.target.id === "pppoeRegKind") renderPppoeReg();
   if (ev.target.id === "pppoeRepDays" || ev.target.id === "pppoeRepMin") renderPppoeRep();
+});
+
+async function pppoeValidate(btn) {
+  const rid = $("#pppoeRouter").value;
+  const box = $("#pppoeValidateBox");
+  btn.disabled = true;
+  btn.textContent = "Validando…";
+  box.innerHTML = '<p class="muted">Leyendo los routers (puede tardar unos segundos con muchos clientes)…</p>';
+  try {
+    const r = await api(`/api/pppoe/refresh${rid ? `?router_id=${rid}` : ""}`, { method: "POST" });
+    box.innerHTML = '<div class="card" style="margin:.6rem 0">' + r.routers.map((x) => {
+      if (!x.ok) return `<p><b>${esc(x.router)}</b>: <span class="pill crit">no se pudo leer</span> <span class="muted">${esc(x.error)}</span></p>`;
+      const bajas = x.removed_count
+        ? `<span class="pill">${x.removed_count} baja${x.removed_count === 1 ? "" : "s"} ignorada${x.removed_count === 1 ? "" : "s"}</span> <span class="muted mono">${esc(x.removed.slice(0, 8).join(", "))}${x.removed_count > 8 ? "…" : ""}</span>`
+        : '<span class="muted">sin bajas nuevas</span>';
+      const val = x.validated === false
+        ? `<span class="pill warn">bajas no validadas</span> <span class="muted">${esc(x.reason)}</span>`
+        : "";
+      return `<p><b>${esc(x.router)}</b>: ${x.online} conectados${x.registered != null ? ` · ${x.registered} registrados` : ""} · ${bajas} ${val}</p>`;
+    }).join("") + `<p class="muted" style="margin-bottom:0">Actualizado ${fmtClock(r.at)}.</p></div>`;
+    renderPppoe();
+  } catch (e) {
+    box.innerHTML = "";
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Validar y actualizar todo";
+  }
+}
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("#pppoeValidate");
+  if (b) pppoeValidate(b);
 });
 
 let searchTimer = null;

@@ -291,16 +291,20 @@ class PPPoEMonitor:
 
     # ------------------------------------------------- usuarios registrados (secrets)
 
-    def process_secrets(self, router: dict, rows: list[dict], now: float | None = None) -> None:
+    def process_secrets(self, router: dict, rows: list[dict], now: float | None = None,
+                        force: bool = False) -> dict:
         """Guarda la lista de secrets y detecta los clientes dados de baja (secret borrado).
 
         Un cliente sin secret solo se da por desinstalado si TODAS estas validaciones se cumplen:
           * la lectura vino bien y no está vacía;
           * no se desplomó de golpe (si de una lectura a otra desaparece más del 30 % de los
             secrets, se desconfía: puede ser un fallo de lectura, no 200 bajas);
-          * el router guarda sus usuarios localmente: al menos la mitad de los conectados están en
-          la lista (si no, la autenticación es por RADIUS y «no estar en /ppp/secret» no significa nada);
+          * el router guarda sus usuarios localmente: al menos la mitad de los conectados están
+            en la lista (si no, la autenticación es por RADIUS y «no estar en /ppp/secret» no
+            significa nada);
           * falta en dos lecturas seguidas (un secret recién renombrado o editado no cuenta).
+        Con `force` (botón «Validar todo», lectura hecha en este instante) la lectura vale por la
+        confirmación, pero las demás validaciones se mantienen. Devuelve un informe.
         """
         now = self.clock() if now is None else now
         rid = router["id"]
@@ -311,26 +315,35 @@ class PPPoEMonitor:
             sess = self.sessions.get(rid, {})
             ups = [n for n, se in sess.items() if se.state == "up"]
             covered = sum(1 for n in ups if n in data)
-            trusted = (bool(data)
-                       and not (prev_n >= 20 and len(data) < 0.7 * prev_n)
-                       and (len(ups) < 3 or covered >= RADIUS_COVERAGE * len(ups)))
+            reason = ""
+            if not data:
+                reason = "la lista de /ppp/secret llegó vacía"
+            elif prev_n >= 20 and len(data) < 0.7 * prev_n:
+                reason = f"la lista cayó de golpe de {prev_n} a {len(data)} secrets"
+            elif len(ups) >= 3 and covered < RADIUS_COVERAGE * len(ups):
+                reason = (f"solo {covered} de {len(ups)} conectados están en /ppp/secret "
+                          f"(parece que el router autentica por RADIUS)")
+            trusted = not reason
             self.secrets[rid] = {"ts": now, "rows": data, "error": "", "trusted": trusted}
+            report = {"registered": len(data), "trusted": trusted, "reason": reason, "removed": []}
             if not trusted:
-                return
+                return report
             absent = self._absent.setdefault(rid, {})
             for name in list(sess):
                 if name in data:
                     absent.pop(name, None)
                 else:
-                    absent[name] = absent.get(name, 0) + 1
+                    absent[name] = max(absent.get(name, 0) + 1, REMOVED_CONFIRMATIONS if force else 0)
             for name in [n for n in absent if n not in sess]:
                 del absent[name]
             gone = [n for n, se in sess.items() if se.state == "down" and absent.get(n, 0) >= REMOVED_CONFIRMATIONS]
             for name in gone:
                 self._drop(rid, name, now)
+            report["removed"] = sorted(gone)
             if gone:
                 log.info("PPPoE %s: %d cliente(s) dado(s) de baja (sin secret), se ignoran: %s",
                          router["name"], len(gone), ", ".join(sorted(gone)[:10]))
+            return report
 
     def _removed(self, rid: int, name: str, now: float) -> bool:
         """¿El secret de este cliente ya no existe (confirmado y con una lectura reciente)?"""

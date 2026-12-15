@@ -134,6 +134,10 @@ Eso es lo que **decide** si un cliente está caído; el log del MikroTik solo ag
   conectados están en esa lista (si no, el router usa RADIUS y «no estar en /ppp/secret» no significa nada);
   y falta en **dos lecturas seguidas** (cada ~60 s), para no confundir una edición o renombrado con una baja.
   Mientras llega la confirmación la alerta se retiene en vez de saltar.
+  El botón **Validar y actualizar todo** (pestaña PPPoE) hace esa revisión ya mismo: lee `/ppp/active` y
+  `/ppp/secret` de todos los routers (o solo del elegido) y aplica las bajas sin esperar las dos lecturas
+  automáticas, manteniendo las demás validaciones. Muestra por router cuántos conectados y registrados hay,
+  qué bajas ignoró y, si no pudo validar, el motivo. El monitoreo automático sigue igual.
 - Al reconectarse, la alerta se resuelve sola y sin mensaje de Telegram.
 - La pestaña **PPPoE** muestra clientes en línea por router, los caídos ahora con su
   motivo, un buscador (usuario / IP / MAC) y las últimas desconexiones.

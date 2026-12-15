@@ -36,6 +36,15 @@ class FakeClient:
     def fetch_interfaces(self):
         return [{"name": "ether1", "type": "ether", "running": True, "disabled": False, "comment": "WAN"}]
 
+    pppoe_active: list = []
+    pppoe_secrets: list = []
+
+    def fetch_pppoe_active(self):
+        return FakeClient.pppoe_active
+
+    def fetch_pppoe_secrets(self):
+        return FakeClient.pppoe_secrets
+
     def fetch_vlans(self):
         return ([{"name": "vlan101", "vlan-id": 101}, {"name": "vlan102", "vlan-id": 102}],
                 [{"address": "10.10.1.1/24", "interface": "vlan101"}, {"address": "10.10.2.1/24", "interface": "vlan102"}])
@@ -657,3 +666,36 @@ def test_engine_alerts_follow_telegram_filter(app, monkeypatch):
     assert len(sent) == 1 and "Caída masiva" in sent[0]
     # la alerta igual queda registrada en el panel
     assert app.state.engine.db.one("SELECT id FROM alerts WHERE kind='router_down'")
+
+
+def test_pppoe_refresh_validates_and_reports(client, app):
+    rid = add_router(client)
+    now = time.time()
+    mon = app.state.pppoe
+    names = [f"c{i}" for i in range(10)]
+    rows = lambda ns: [{"name": n, "service": "pppoe", "address": "10.0.0.1", "uptime": "1h"} for n in ns]  # noqa: E731
+    mon.process_active({"id": rid, "name": "Core"}, rows(names), now=now - 100)
+    mon.process_active({"id": rid, "name": "Core"}, rows(names[:9]), now=now - 50)      # c9 se desconectó
+    FakeClient.pppoe_active = rows(names[:9])
+    FakeClient.pppoe_secrets = [{"name": n} for n in names[:9]]                         # y su secret ya no existe
+    try:
+        r = client.post("/api/pppoe/refresh")
+        assert r.status_code == 200
+        item = r.json()["routers"][0]
+        assert item["ok"] and item["online"] == 9 and item["registered"] == 9
+        assert item["validated"] is True and item["removed"] == ["c9"] and item["removed_count"] == 1
+        assert "c9" not in mon.sessions[rid]
+        # lista vacía de secrets: no se valida ni se ignora a nadie
+        FakeClient.pppoe_secrets = []
+        item = client.post(f"/api/pppoe/refresh?router_id={rid}").json()["routers"][0]
+        assert item["validated"] is False and "vacía" in item["reason"] and item["removed_count"] == 0
+        assert client.post("/api/pppoe/refresh?router_id=999").status_code == 404
+        FakeClient.fail = True
+        item = client.post("/api/pppoe/refresh").json()["routers"][0]
+        assert item["ok"] is False and "conexión rechazada" in item["error"]
+    finally:
+        FakeClient.pppoe_active, FakeClient.pppoe_secrets, FakeClient.fail = [], [], False
+
+
+def test_pppoe_refresh_requires_admin(app):
+    assert TestClient(app).post("/api/pppoe/refresh").status_code == 401

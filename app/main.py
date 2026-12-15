@@ -961,6 +961,41 @@ def create_app(
             raise HTTPException(404, "OLT no encontrada")
         return {"deleted": oid}
 
+    @app.post("/api/pppoe/refresh", dependencies=[Depends(admin)])
+    def pppoe_refresh(router_id: int | None = None):
+        """Botón «Validar todo»: lee ahora mismo /ppp/active y /ppp/secret de cada router y aplica las bajas."""
+        if router_id is not None:
+            routers_ = db.query("SELECT * FROM routers WHERE id=?", (router_id,))
+            if not routers_:
+                raise HTTPException(404, "Router no encontrado")
+        else:
+            routers_ = db.query("SELECT * FROM routers WHERE enabled=1 AND pppoe_enabled=1 ORDER BY name")
+        out = []
+        for r in routers_:
+            item = {"router_id": r["id"], "router": r["name"], "ok": False}
+            client = client_factory(dict(r))
+            try:
+                client.connect()
+                active_rows = client.fetch_pppoe_active()
+                pppoe.process_active(dict(r), active_rows)
+                item["online"] = len(active_rows)
+                fetch_secrets = getattr(client, "fetch_pppoe_secrets", None)
+                if fetch_secrets is not None:
+                    rep = pppoe.process_secrets(dict(r), fetch_secrets(), force=True)
+                    item.update(registered=rep["registered"], validated=rep["trusted"],
+                                reason=rep["reason"], removed=rep["removed"][:50],
+                                removed_count=len(rep["removed"]))
+                item["ok"] = True
+            except Exception as exc:  # noqa: BLE001
+                item["error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            out.append(item)
+        return {"routers": out, "at": time.time()}
+
     @app.get("/api/pppoe/syslog", dependencies=[Depends(admin)])
     def pppoe_syslog():
         return syslog.snapshot()
